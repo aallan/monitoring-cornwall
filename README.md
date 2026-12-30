@@ -142,6 +142,8 @@ Monitoring Cornwall runs as one self-contained process on a single server, and i
 
 `serve.py` is a small threaded HTTP server. It serves `site/`, answers `/api/stations/<id>/readings?days=N`, `/api/overflows/<id>` and `/api/marine/<id>?days=N` from the database, `/api/forecast/rain/<id>` and `/api/forecast/flow/<id>` from Open-Meteo, the National River Flow Archive and the Environment Agency's Hydrology API, and `/api/bathing/<id>` from the Environment Agency, and runs the poller in a background thread; `--no-poll` turns the poller off where something else runs `python3 -m monitor.poll`. It binds to `localhost` on port 8090 by default; `--bind` and a port argument change both. Every response includes a Content Security Policy that allows scripts, styles and data from the site's own origin, plus basemap tiles from `server.arcgisonline.com`, and nothing else.
 
+`/api/health` says whether the site is doing its job, for status pages. It answers from the files in `site/data/` and the database, never from the network, so it's quick and always returns 200. Each check is ok, warn, bad or unknown: the poller is bad if it hasn't finished a cycle in 30 minutes, every outside source is warn at most when it's late, and a check that hasn't been due since the server restarted is unknown rather than a fault. Its warn and bad limits are in the answer. The endpoint is public, so it reports only ages, counts and states the site already shows, with no error text, versions or server details, and it isn't written to the request log.
+
 Readings are kept indefinitely. 28 days of readings from all the county's stations take about 34 MB, so a year takes roughly 450 MB. The overflow spill log, and the sea stations' observations beyond the week the APIs keep, are built up by polling and can't be fetched again, so the database is worth backing up.
 
 ### On a server
@@ -284,7 +286,7 @@ Railway ways are classified by line name, then by `usage` tag. Heritage and tour
 
 ## Tests
 
-`make test` runs both test suites, which use only Python's `unittest` and Node's built-in test runner, so there's nothing to install beyond Python 3.10 or later and Node 22 or later. The Python tests cover the poller and its order, the time limit on requests, the spill log, flood warnings, weather warnings, drought status, power cuts, forecasts, measured flow and the forecast's scaling ratio, bathing waters, the sea stations, geometry and the server's endpoints and headers; each runs against a temporary database, with the Environment Agency, GOV.UK, the Met Office, NGED, South West Water, Open-Meteo, NRFA, NOAA and the Channel Coastal Observatory replaced by fixed responses, several of them trimmed copies of real ones in `tests/fixtures/`, so they need no network. The JavaScript tests load the page's scripts into a sandbox and check the chart arithmetic, the scaling of the flow forecast, the escaping, the tooltip text, the wording of power cut popups and the drought pill. GitHub Actions runs `make test` on every push to `main` and every pull request, on Python 3.10 and 3.13.
+`make test` runs both test suites, which use only Python's `unittest` and Node's built-in test runner, so there's nothing to install beyond Python 3.10 or later and Node 22 or later. The Python tests cover the poller and its order, the time limit on requests, the spill log, flood warnings, weather warnings, drought status, power cuts, forecasts, measured flow and the forecast's scaling ratio, bathing waters, the sea stations, geometry, the health report with healthy, late, stopped and broken data, and the server's endpoints and headers; each runs against a temporary database, with the Environment Agency, GOV.UK, the Met Office, NGED, South West Water, Open-Meteo, NRFA, NOAA and the Channel Coastal Observatory replaced by fixed responses, several of them trimmed copies of real ones in `tests/fixtures/`, so they need no network. The JavaScript tests load the page's scripts into a sandbox and check the chart arithmetic, the scaling of the flow forecast, the escaping, the tooltip text, the wording of power cut popups and the drought pill. GitHub Actions runs `make test` on every push to `main` and every pull request, on Python 3.10 and 3.13.
 
 ## Project layout
 
@@ -293,6 +295,7 @@ serve.py                  HTTP server for site/ and /api/, and the poller thread
 monitor/poll.py           the 5-minute poll cycle
 monitor/ea.py             Environment Agency client: stations, latest readings, history
 monitor/live.py           writes site/data/live.json
+monitor/health.py         /api/health: whether each feed is up to date, from local data
 monitor/floods.py         Environment Agency flood warnings and alerts, and their areas
 monitor/weather.py        Met Office weather warnings for Cornwall
 monitor/drought.py        Environment Agency drought status and hosepipe bans for Cornwall

@@ -9,7 +9,7 @@ from functools import partial
 from unittest import mock
 
 import serve
-from monitor import bathing, forecast
+from monitor import bathing, forecast, health
 from tests.support import NOW, DBTestCase
 
 
@@ -138,6 +138,38 @@ class Forecasts(Server):
     def test_an_upstream_failure_is_a_502(self):
         with mock.patch.object(forecast, "flow", side_effect=OSError("down")):
             self.assertEqual(self.request("/api/forecast/flow/47117")[0], 502)
+
+
+class Health(Server):
+    def test_answers_quickly_with_the_report(self):
+        started = time.monotonic()
+        status, r, body = self.request("/api/health")
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(status, 200)
+        self.assertEqual(r.getheader("Content-Type"), "application/json")
+        d = json.loads(body)
+        self.assertEqual(d["app"], "Monitoring Cornwall")
+        self.assertIn(d["status"], ("ok", "warn", "bad", "unknown"))
+        self.assertTrue(d["checks"])
+
+    def test_still_answers_200_if_the_report_fails(self):
+        with mock.patch.object(health, "build", side_effect=RuntimeError("/srv/somewhere broke")):
+            status, _, body = self.request("/api/health")
+        self.assertEqual(status, 200)
+        d = json.loads(body)
+        self.assertEqual((d["status"], d["checks"]), ("unknown", []))
+        self.assertNotIn(b"somewhere", body)
+
+
+class RequestLog(unittest.TestCase):
+    def test_health_checks_are_not_written_to_it(self):
+        h = object.__new__(serve.Handler)
+        h.path = "/api/health"
+        with mock.patch("http.server.BaseHTTPRequestHandler.log_message") as logged:
+            serve.Handler.log_message(h, '"%s" %s %s', "GET /api/health HTTP/1.1", "500", "-")
+            h.path = "/api/stations/X/readings"
+            serve.Handler.log_message(h, '"%s" %s %s', "GET /api/stations/X/readings HTTP/1.1", "404", "-")
+        self.assertEqual(logged.call_count, 1)
 
 
 if __name__ == "__main__":

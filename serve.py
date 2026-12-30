@@ -21,12 +21,13 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from monitor import bathing, db, forecast, marine, overflows, poll
+from monitor import bathing, db, forecast, health, marine, overflows, poll
 
 SITE = Path(__file__).resolve().parent / "site"
 DEFAULT_PORT = 8090
 MAX_HISTORY_DAYS = 28
 STATION_ID = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+STARTED = time.time()  # health checks aren't due until the poller has had time to run
 
 # Basemap tiles are the only third-party origin the page may load.
 TILE_HOST = "https://server.arcgisonline.com"
@@ -81,6 +82,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def handle_api(self, url):
         parts = url.path.strip("/").split("/")
+        # /api/health: whether the site is doing its job, for status pages
+        if parts == ["api", "health"]:
+            try:
+                return self.send_json(health.build(started=STARTED))
+            except Exception:  # noqa: BLE001 - always answer, never with the error
+                return self.send_json({"app": health.APP, "time": health.iso(time.time()),
+                                       "status": "unknown", "checks": []})
         # /api/overflows/<id>
         if len(parts) == 3 and parts[:2] == ["api", "overflows"] and STATION_ID.match(parts[2]):
             con = db.connect(read_only=True)
@@ -166,8 +174,8 @@ class Handler(SimpleHTTPRequestHandler):
         return None
 
     def log_message(self, fmt, *args):
-        # Quieter than the default: skip successful static hits.
-        if len(args) > 1 and str(args[1]).startswith(("2", "3")):
+        # Quieter than the default: skip successful hits, and status pages' checks.
+        if len(args) > 1 and str(args[1]).startswith(("2", "3")) or getattr(self, "path", "").startswith("/api/health"):
             return
         super().log_message(fmt, *args)
 
