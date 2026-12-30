@@ -162,13 +162,21 @@ def coords(station):
     return (lat, lon) if in_region(lat, lon) else None
 
 
+# Each river gauge's typical range takes a request of its own, and the API
+# sometimes takes 30 seconds or more to answer one. A range that can't be
+# fetched in one attempt, or once the refresh has run for this long, keeps the
+# values already stored, so a slow API can't hold up the poll or blank the map.
+STAGE_SCALE_BUDGET = 5 * 60
+
+
 def stage_scale(ref):
-    """Typical range and record high for a river-level station, where published."""
+    """Typical range and record high for a river-level station, where
+    published: (low, high, record), or None if the request failed."""
     try:
-        item = get(f"/id/stations/{urllib.parse.quote(ref)}")["items"]
-    except Exception as e:  # noqa: BLE001 - a missing scale only loses the colouring
+        item = get(f"/id/stations/{urllib.parse.quote(ref)}", retries=1)["items"]
+    except Exception as e:  # noqa: BLE001 - the stored range is kept
         log(f"no stage scale for {ref}: {e}")
-        return None, None, None
+        return None
     scale = item.get("stageScale")
     if not isinstance(scale, dict):
         return None, None, None
@@ -181,6 +189,7 @@ def refresh_stations(con):
     """Rebuild the station list from the API. Run daily; stations change rarely."""
     land, places = load_land(), load_places()
     now = int(time.time())
+    deadline = time.monotonic() + STAGE_SCALE_BUDGET
     seen = []
     for parameter in ("level", "rainfall"):
         reporting = reporting_measures(parameter)
@@ -199,8 +208,15 @@ def refresh_stations(con):
                 label = nearest_place(at[0], at[1], places) or f"Rain gauge {ref}"
             low = high = record = None
             if kind == "level":
-                low, high, record = stage_scale(ref)
-                time.sleep(0.2)
+                scale = None
+                if time.monotonic() < deadline:
+                    scale = stage_scale(ref)
+                    time.sleep(0.2)
+                if scale is None:
+                    stored = con.execute("SELECT typical_low, typical_high, max_on_record FROM stations "
+                                         "WHERE id = ?", (ref,)).fetchone()
+                    scale = tuple(stored) if stored else (None, None, None)
+                low, high, record = scale
             river = s.get("riverName")
             # Coastal gauges give 'Tide' or 'Sea' as their river; that's no river.
             if not isinstance(river, str) or river.strip().lower() in ("tide", "tidal", "sea"):

@@ -30,8 +30,9 @@ def cycle():
     con = db.connect()
     try:
         # The feeds are independent; a failure in one doesn't stop the others.
-        # Filling gaps in the gauges' history comes last, because on a first
-        # run, or after the server has been down, it can take minutes.
+        # Filling gaps in the gauges' history and refreshing the station list
+        # come last, because on a first run, after the server has been down,
+        # or when the Environment Agency is slow, they can take minutes.
         gaps = None
         for name, poll in (("gauge", poll_gauges), ("overflow", poll_overflows),
                            ("flood warning", poll_floods), ("weather warning", poll_weather),
@@ -49,26 +50,43 @@ def cycle():
                 fill_gauge_gaps(con, *gaps)
             except Exception as e:  # noqa: BLE001
                 ea.log(f"gauge history fill failed: {e}")
+        try:
+            refresh_gauge_stations(con, fresh)
+        except Exception as e:  # noqa: BLE001
+            ea.log(f"station list refresh failed: {e}")
     finally:
         con.close()
 
 
 def poll_gauges(con, fresh=False):
     """The latest reading at every gauge, written to live.json. Returns what
-    fill_gauge_gaps needs to fetch any missing history."""
-    refreshed = int(db.get_meta(con, "stations_refreshed", 0))
-    if fresh or time.time() - refreshed > STATION_REFRESH:
-        ea.log("refreshing the station list")
-        n = ea.refresh_stations(con)
-        db.set_meta(con, "stations_refreshed", int(time.time()))
-        con.commit()
-        ea.log(f"station list refreshed: {n} stations")
+    fill_gauge_gaps needs to fetch any missing history. The station list is
+    refreshed at the end of the cycle, except on a first run with none."""
+    if not con.execute("SELECT 1 FROM stations WHERE active = 1 LIMIT 1").fetchone():
+        refresh_station_list(con)
     latest, held = ea.store_latest(con)
     db.set_meta(con, "last_poll", int(time.time()))
     con.commit()
     live.write(con)
     ea.log(f"gauges: {len(latest)} latest readings")
     return latest, held
+
+
+def refresh_station_list(con):
+    ea.log("refreshing the station list")
+    n = ea.refresh_stations(con)
+    db.set_meta(con, "stations_refreshed", int(time.time()))
+    con.commit()
+    ea.log(f"station list refreshed: {n} stations")
+
+
+def refresh_gauge_stations(con, fresh=False):
+    """The station list, with names and typical ranges, daily and after a
+    restart; live.json is written again so a change shows straight away."""
+    refreshed = int(db.get_meta(con, "stations_refreshed", 0))
+    if fresh or time.time() - refreshed > STATION_REFRESH:
+        refresh_station_list(con)
+        live.write(con)
 
 
 def fill_gauge_gaps(con, latest, held):

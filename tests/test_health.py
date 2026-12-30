@@ -208,16 +208,35 @@ class Health(DBTestCase):
     # ------------------------------------------------------------ restarts
 
     def test_not_faulted_before_it_is_due(self):
-        # The server was down for two days and restarted 3 minutes ago.
-        self.write_healthy(at=NOW - 2 * 86400)
-        r = self.build(started=NOW - 180)
+        # Everything was read 25 minutes ago, and the server restarted 12
+        # minutes ago, when nothing was overdue; its first cycle is still running.
+        self.write_healthy(at=NOW - 25 * 60)
+        r = self.build(started=NOW - 12 * 60)
         c = self.checks(r)
         self.assertEqual(c["Poller"]["status"], "unknown")
         self.assertEqual(c["Storm overflows"]["status"], "unknown")
         self.assertEqual(r["status"], "warn")   # unknown counts as warn
         # Once due, the fault shows.
-        r = self.build(started=NOW - 45 * 60)
+        r = self.build(started=NOW - 16 * 60)
+        self.assertEqual(self.checks(r)["Poller"]["status"], "warn")
+
+    def test_a_restart_doesnt_hide_a_fault(self):
+        # The poller stopped 40 minutes ago, and the server keeps restarting.
+        self.write_healthy(at=NOW - 40 * 60)
+        r = self.build(started=NOW - 60)
         self.assertEqual(self.checks(r)["Poller"]["status"], "bad")
+        self.assertEqual(r["status"], "bad")
+
+    def test_after_a_long_outage_the_data_is_old_until_read(self):
+        self.write_healthy(at=NOW - 2 * 86400)
+        r = self.build(started=NOW - 180)
+        self.assertEqual(self.checks(r)["Poller"]["status"], "bad")
+
+    def test_nothing_read_yet_on_a_first_run(self):
+        for f in health.DATA.iterdir():
+            f.unlink()
+        r = self.build(started=NOW - 60)
+        self.assertEqual(self.checks(r)["Poller"]["status"], "unknown")
 
     def test_a_feed_read_since_the_restart_is_judged_normally(self):
         self.write_healthy(at=NOW - 60)

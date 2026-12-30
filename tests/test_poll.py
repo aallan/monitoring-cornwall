@@ -20,7 +20,7 @@ class Cycle(QuietTestCase):
         def step(name, result=None):
             def run(*args):
                 order.append(name)
-                if fresh is not None and name != "fill":
+                if fresh is not None and name not in ("fill", "stations"):
                     fresh.append(args[1])
                 if name in failures:
                     raise failures[name]
@@ -36,16 +36,17 @@ class Cycle(QuietTestCase):
                 mock.patch.object(poll, "poll_drought", side_effect=step("drought")), \
                 mock.patch.object(poll, "poll_bathing", side_effect=step("bathing")), \
                 mock.patch.object(poll, "poll_marine", side_effect=step("marine")), \
-                mock.patch.object(poll, "fill_gauge_gaps", side_effect=step("fill")):
+                mock.patch.object(poll, "fill_gauge_gaps", side_effect=step("fill")), \
+                mock.patch.object(poll, "refresh_gauge_stations", side_effect=step("stations")):
             poll.cycle()
         return order
 
-    def test_filling_gauge_history_comes_last(self):
-        self.assertEqual(self.run_cycle(), ["gauges", "overflows", "floods", "weather", "power", "drought", "bathing", "marine", "fill"])
+    def test_filling_gauge_history_and_the_station_list_come_last(self):
+        self.assertEqual(self.run_cycle(), ["gauges", "overflows", "floods", "weather", "power", "drought", "bathing", "marine", "fill", "stations"])
 
     def test_a_failing_feed_doesnt_stop_the_others(self):
         order = self.run_cycle(overflows=TimeoutError("no complete answer within 120 s"))
-        self.assertEqual(order, ["gauges", "overflows", "floods", "weather", "power", "drought", "bathing", "marine", "fill"])
+        self.assertEqual(order, ["gauges", "overflows", "floods", "weather", "power", "drought", "bathing", "marine", "fill", "stations"])
 
     def test_the_first_cycle_reads_every_feed_afresh(self):
         first, second = [], []
@@ -56,7 +57,8 @@ class Cycle(QuietTestCase):
 
     def test_no_history_fill_when_the_gauges_failed(self):
         order = self.run_cycle(gauges=TimeoutError("timed out"))
-        self.assertEqual(order, ["gauges", "overflows", "floods", "weather", "power", "drought", "bathing", "marine"])
+        self.assertEqual(order, ["gauges", "overflows", "floods", "weather", "power", "drought", "bathing", "marine",
+                                 "stations"])
 
 
 
@@ -85,6 +87,39 @@ class Marine(DBTestCase):
                 mock.patch.object(poll.marine, "write_summary"):
             poll.poll_marine(self.con)
         marine_poll.assert_not_called()
+
+
+class Stations(DBTestCase):
+    """The station list is refreshed at the end of a cycle, so a slow
+    Environment Agency can't hold up the other feeds."""
+
+    def test_the_gauges_dont_wait_for_the_station_list(self):
+        self.add_station("A")
+        with mock.patch.object(poll.ea, "refresh_stations") as refresh, \
+                mock.patch.object(poll.ea, "store_latest", return_value=({}, {})), \
+                mock.patch.object(poll.live, "write"):
+            poll.poll_gauges(self.con, fresh=True)
+        refresh.assert_not_called()
+
+    def test_a_first_run_lists_the_stations_before_reading_them(self):
+        with mock.patch.object(poll.ea, "refresh_stations", return_value=0) as refresh, \
+                mock.patch.object(poll.ea, "store_latest", return_value=({}, {})), \
+                mock.patch.object(poll.live, "write"):
+            poll.poll_gauges(self.con)
+        refresh.assert_called_once()
+
+    def test_refreshed_after_a_restart_and_daily(self):
+        poll.db.set_meta(self.con, "stations_refreshed", int(poll.time.time()) - 60)
+        with mock.patch.object(poll.ea, "refresh_stations", return_value=1) as refresh, \
+                mock.patch.object(poll.live, "write") as write:
+            poll.refresh_gauge_stations(self.con)
+            refresh.assert_not_called()
+            poll.refresh_gauge_stations(self.con, fresh=True)
+            refresh.assert_called_once()
+            write.assert_called_once()
+            poll.db.set_meta(self.con, "stations_refreshed", int(poll.time.time()) - 25 * 3600)
+            poll.refresh_gauge_stations(self.con)
+            self.assertEqual(refresh.call_count, 2)
 
 
 if __name__ == "__main__":

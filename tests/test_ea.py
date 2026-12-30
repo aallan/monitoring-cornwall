@@ -104,5 +104,60 @@ class StoreLatest(DBTestCase):
         self.assertEqual([tuple(r) for r in rows], [(ours, 0.41)])
 
 
+class RefreshStations(DBTestCase):
+    """A typical range that can't be fetched keeps the one already stored."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("load_land", mock.Mock(keep=lambda at: True)), ("load_places", [])):
+            patcher = mock.patch.object(ea, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(ea.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.add_station("A", typical=(0.2, 1.0), record=2.0)
+
+    def refresh(self, scale):
+        level = {"stationReference": "A", "label": "Somewhere", "lat": 50.4, "long": -4.9,
+                 "measures": [measure_item("A-level-stage-i-15_min-m")]}
+
+        def get(path, params=None, retries=3):
+            if path == "/data/readings":
+                return {"items": []}
+            if path == "/id/stations":
+                return {"items": [level] if params["parameter"] == "level" else []}
+            return scale(path, retries)
+
+        with mock.patch.object(ea, "get", side_effect=get):
+            ea.refresh_stations(self.con)
+        r = self.con.execute("SELECT typical_low, typical_high, max_on_record FROM stations WHERE id = 'A'").fetchone()
+        return tuple(r)
+
+    def test_a_new_range_is_stored(self):
+        published = {"items": {"stageScale": {"typicalRangeLow": 0.3, "typicalRangeHigh": 1.4,
+                                              "maxOnRecord": {"value": 2.6}}}}
+        self.assertEqual(self.refresh(lambda path, retries: published), (0.3, 1.4, 2.6))
+
+    def test_a_failed_request_keeps_the_stored_range_and_isnt_retried(self):
+        tries = []
+
+        def fail(path, retries):
+            tries.append(retries)
+            raise TimeoutError("The read operation timed out")
+
+        self.assertEqual(self.refresh(fail), (0.2, 1.0, 2.0))
+        self.assertEqual(tries, [1])
+
+    def test_past_the_time_limit_the_stored_range_is_kept_without_asking(self):
+        asked = []
+        with mock.patch.object(ea, "STAGE_SCALE_BUDGET", -1):
+            self.assertEqual(self.refresh(lambda path, retries: asked.append(path)), (0.2, 1.0, 2.0))
+        self.assertEqual(asked, [])
+
+    def test_a_range_the_agency_no_longer_publishes_is_cleared(self):
+        self.assertEqual(self.refresh(lambda path, retries: {"items": {}}), (None, None, None))
+
+
 if __name__ == "__main__":
     unittest.main()

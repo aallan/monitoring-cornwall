@@ -7,8 +7,9 @@ already shows: no error text, file paths, versions, keys or server details.
 
 A check is "warn" when something is late or partly wrong but the site is
 still usable, and "bad" only when the site's own work has stopped. A late
-outside source is "warn" at most. A check that's overdue only because the
-server restarted before it could be read again is "unknown" until it's due.
+outside source is "warn" at most. A check that was within its limit when the
+server restarted, and has gone over it before the server could read it again,
+is "unknown" until it's due; one that was already overdue stays a fault.
 """
 
 import json
@@ -110,8 +111,11 @@ def by_age(name, last_good, now, started, warn, warn_when, late, missing,
         age = now - last_good
         status = "bad" if bad and age > bad else "warn" if age > warn else "ok"
         why = late.format(ago=ago(age), at=clock(last_good, now))
-    # Not due yet: the server restarted and hasn't had time to read it again.
-    if status != "ok" and (last_good is None or last_good < started) and now - started < warn:
+    # Not due yet: it was within its limit when the server restarted, and the
+    # server hasn't had time to read it again. One already overdue then stays
+    # a fault, so a server that keeps restarting can't hide one.
+    if status != "ok" and now - started < warn and (
+            last_good is None or last_good < started and started - last_good <= warn):
         status, why = "unknown", "The server has just restarted and hasn't read this again yet."
     return check(name, status, last_good, warn_when=warn_when, bad_when=bad_when, why=why)
 
